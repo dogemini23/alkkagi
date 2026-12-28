@@ -40,6 +40,8 @@ HTML + CSS + Vanilla JS(+ Canvas 2D + Web Audio)만으로 만든 **정적 웹앱
 ## 3. 조작
 
 - **마우스 / 터치**: 내 돌을 누르고 **뒤로 당기면** → 돌 앞쪽에 아주 짧고 옅은 방향 표시(최대 72~90 월드 단위, 투명도 0.28에서 끝으로 갈수록 사라지는 점선 — 충돌 지점·충돌 링 없음) + 파워 링(약=옥빛 / 중=금빛 / 강=주홍, 최대 파워 제한) + 당김 줄·손잡이가 나타납니다. 손을 떼면 발사.
+  - 판 바깥에는 구석 돌(`|x|,|y| < HALF 468`)도 화면 안에서 `MAX_DRAG 168` 월드 거리를 끝까지 당길 수 있는 원목 여백을 두고, 그만큼 보드 스케일을 자동 계산합니다(`render.js` `DRAG_REACH`, 화면 가장자리 6~10px 여유). 휴대폰 390×844에서 좌우 여백 46px, 데스크톱 1440×900에서 상·하 110px·좌·우 380px.
+  - `pointerdown`에서 `setPointerCapture`를 시도하고 `pointermove/up/cancel`은 `window`에서 받으므로 바둑판·캔버스 밖(창 밖 포함)으로 나가도 드래그가 끊기지 않습니다(캡처 실패 시에도 같은 window 리스너가 폴백). 캔버스는 `touch-action: none`으로 모바일 스크롤·뒤로가기 제스처를 막습니다.
 - **직접 배치 화면**: 교차점을 탭/클릭해 현재 선택한 색의 돌을 놓고, 같은 돌을 다시 탭하면 제거합니다. 상단에 `흑 N개 · 백 M개`, 하단에 흑/백 배치 전환 · 180° 대칭 토글 · 기본 5:5 · 되돌리기 · 전체 비우기 · 「이 배치로 대국 시작」(온라인 모드에서는 「이 배치로 방 만들기」) 버튼이 있습니다.
 - `Esc`: 조준 취소 / 모달 닫기. `M`: 음소거.
 
@@ -152,16 +154,16 @@ cd projects/alkkagi/tests
 # (이 샌드박스에서는 Chromium 공유 라이브러리 경로가 필요합니다)
 export LD_LIBRARY_PATH=/workspace/tools/sysroot/usr/lib/x86_64-linux-gnu
 
-python3 test_desktop.py        # 1440×900 — 1:1·물리·파울·승패·재대결·판 6종·직접 배치·AI·물리 단위 검증
-python3 test_mobile.py         # 390×844 DPR2 — 레이아웃·마주보기 180° 회전·터치 좌표·AI·온라인 UI
+python3 test_desktop.py        # 1440×900 — 1:1·물리·파울·승패·재대결·판 6종·직접 배치·구석 드래그·AI·물리 단위 검증
+python3 test_mobile.py         # 390×844 DPR2 — 레이아웃·마주보기 180° 회전·터치 좌표·구석 터치 드래그·AI·온라인 UI
 python3 test_online.py         # 온라인 1:1 두 탭(BroadcastChannel) 동기화 전체 흐름
 python3 test_online_peerjs.py  # 실제 PeerJS 시그널링(0.peerjs.com) + 연결 실패 시 타임아웃 안내
 python3 previews.py            # previews/ 최종 스크린샷 재생성
 ```
 
 최근 실행 결과 (2026-12-28, 이 샌드박스):
-- `test_desktop.py` — **147/147 PASS** (콘솔 에러·404·외부 요청 0건, 조준 표시·신규 대국 3종·직접 배치·최대 12개 제한·localStorage·결과 화면 검증 포함)
-- `test_mobile.py` — **65/65 PASS** (모바일 조준 표시·회전 판·터치 직접 배치 검증 포함)
+- `test_desktop.py` — **166/166 PASS** (콘솔 에러·404·외부 요청 0건, 조준 표시·신규 대국 3종·직접 배치·최대 12개 제한·localStorage·결과 화면·구석 드래그 최대 파워·포인터 캡처 실패 폴백 검증 포함)
+- `test_mobile.py` — **89/89 PASS** (모바일 조준 표시·회전 판·터치 직접 배치·구석 돌 실제 터치 드래그 최대 파워·스크롤 0 검증 포함)
 - `test_online.py` — **55/55 PASS** (두 탭 동기화: 좌표 오차 ≤ 0.05 월드 단위 + 직접 배치 커스텀 판 온라인 동기화 검증 포함)
 - `test_online_peerjs.py` — **13 PASS / 1 SKIP** (시그널링·방 ID·초대 링크·지연 로드·타임아웃 안내 PASS, DataChannel 개통은 샌드박스 ICE 차단으로 SKIP)
 
@@ -191,3 +193,5 @@ python3 previews.py            # previews/ 최종 스크린샷 재생성
 | `14_online_game_host.png` / `15_online_game_guest.png` | 온라인 대국 — 호스트 화면 / 게스트 화면 |
 | `16_custom_placement.png` / `17_mobile_custom_placement.png` | 직접 배치 화면 — 데스크톱 1440×900 / 모바일 390×844 |
 | `18_new_boards_fortress.png` | 신규 대국 「성곽 방어」 6:6 + 기둥 4개 실제 화면 |
+| `19_corner_drag_desktop.png` | 데스크톱 구석 돌 바깥쪽 드래그 (넓어진 상·하·좌·우 원목 여백 · 최대 파워 주홍 링) |
+| `20_corner_drag_mobile.png` | 모바일 390×844 구석 돌 실제 터치 드래그 (좌우 46px 여백 · 최대 파워) |

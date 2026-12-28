@@ -1149,10 +1149,24 @@
     return { active: true, stoneId: drag.stoneId, angle: angle, power: cancel ? 0 : power, cancel: cancel, dragging: true, pointer: drag.pointer };
   }
 
+  function releaseDragCapture(d) {
+    if (!d || d.pointerId == null) return;
+    try {
+      if (canvas.hasPointerCapture && canvas.hasPointerCapture(d.pointerId)) canvas.releasePointerCapture(d.pointerId);
+    } catch (err) { /* noop */ }
+  }
+
   function cancelDrag() {
     if (!drag) return;
+    const d = drag;
     drag = null;
+    releaseDragCapture(d);
     updateHud(true);
+  }
+
+  /** 현재 드래그를 시작한 포인터의 이벤트인가 (멀티터치 시 다른 손가락 무시) */
+  function isDragPointer(e) {
+    return !!drag && (drag.pointerId == null || e.pointerId == null || e.pointerId === drag.pointerId);
   }
 
   function fireShot(stoneId, angle, power) {
@@ -1180,8 +1194,10 @@
     if (e.button != null && e.button !== 0) return;
     if (game.phase !== 'aim' || !game.canAim()) return;
     if (!renderer.isRotSettled()) return;
+    if (drag) return; // 이미 다른 손가락으로 조준 중
     const w = renderer.screenToWorld(e.clientX, e.clientY);
-    const pad = e.pointerType === 'touch' ? 42 : 26;
+    // 터치에서는 판이 작아진 만큼 돌을 잡는 반경을 넓혀 손가락 탭 대상을 유지한다
+    const pad = e.pointerType === 'touch' ? 52 : 26;
     let best = null, bestD = Infinity;
     for (let i = 0; i < game.stones.length; i++) {
       const s = game.stones[i];
@@ -1191,8 +1207,12 @@
     }
     if (!best) return;
     e.preventDefault();
-    drag = { stoneId: best.id, pointer: w };
-    try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* noop */ }
+    drag = { stoneId: best.id, pointer: w, pointerId: e.pointerId != null ? e.pointerId : null };
+    // 바둑판·캔버스 밖(창 밖 포함)으로 나가도 놓치지 않도록 포인터 캡처.
+    //  캡처가 실패해도 아래 window 리스너가 폴백으로 계속 추적한다.
+    try {
+      if (canvas.setPointerCapture && e.pointerId != null) canvas.setPointerCapture(e.pointerId);
+    } catch (err) { /* noop */ }
     Sfx.pick();
     updateHud(true);
   }
@@ -1202,20 +1222,27 @@
       if (placement) placement.ghost = cellFromPoint(e.clientX, e.clientY);
       return;
     }
-    if (!drag) return;
-    const w = renderer.screenToWorld(e.clientX, e.clientY);
-    drag.pointer = w;
+    if (!isDragPointer(e)) return;
+    if (e.cancelable) e.preventDefault();
+    drag.pointer = renderer.screenToWorld(e.clientX, e.clientY);
   }
 
   function onPointerUp(e) {
-    if (!drag) return;
-    e.preventDefault();
+    if (!isDragPointer(e)) return;
+    if (e.cancelable) e.preventDefault();
     if (e.clientX != null) drag.pointer = renderer.screenToWorld(e.clientX, e.clientY);
     const aim = aimFromDrag();
+    const d = drag;
     drag = null;
+    releaseDragCapture(d);
     if (!aim || !game) { updateHud(true); return; }
     if (aim.cancel) { Sfx.ui(); updateHud(true); return; }
     fireShot(aim.stoneId, aim.angle, aim.power);
+  }
+
+  function onPointerCancel(e) {
+    if (!isDragPointer(e)) return;
+    cancelDrag();
   }
 
   function onKeyDown(e) {
@@ -1247,7 +1274,7 @@
   function placementInsets() {
     const mobile = window.innerWidth < 860;
     return mobile
-      ? { top: 54, bottom: 146, side: 8 }
+      ? { top: 54, bottom: 146, side: 36 }
       : { top: 72, bottom: 166, side: 240 };
   }
 
@@ -1483,14 +1510,20 @@
       if (act) act(); else goTitle();
     });
 
-    // 캔버스 포인터
+    // 캔버스 포인터 — pointerdown은 캔버스에서, move/up/cancel은 window에서 받는다.
+    //  setPointerCapture가 되면 캔버스 밖·창 밖으로 나가도 window까지 이벤트가 올라오고,
+    //  캡처가 안 되는 환경에서도 window 리스너가 폴백으로 드래그를 끝까지 추적한다.
     canvas.addEventListener('pointerdown', onPointerDown);
-    canvas.addEventListener('pointermove', onPointerMove);
-    canvas.addEventListener('pointerup', onPointerUp);
     canvas.addEventListener('pointerleave', function () { if (placement) placement.ghost = null; });
-    canvas.addEventListener('pointercancel', function () { cancelDrag(); });
+    canvas.addEventListener('lostpointercapture', function (e) {
+      if (drag && (drag.pointerId == null || e.pointerId === drag.pointerId)) cancelDrag();
+    });
     canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+    window.addEventListener('pointermove', onPointerMove, { passive: false });
+    window.addEventListener('pointerup', onPointerUp, { passive: false });
+    window.addEventListener('pointercancel', onPointerCancel);
     window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('blur', function () { cancelDrag(); });
     window.addEventListener('resize', function () {
       cancelDrag();
       resizeRenderer();
@@ -1498,7 +1531,7 @@
     window.addEventListener('orientationchange', function () {
       setTimeout(function () { cancelDrag(); resizeRenderer(); }, 120);
     });
-    document.addEventListener('visibilitychange', function () { lastTime = performance.now(); });
+    document.addEventListener('visibilitychange', function () { lastTime = performance.now(); cancelDrag(); });
   }
 
   /* ════════════════ 디버그 / 테스트 API ════════════════ */

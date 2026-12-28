@@ -13,6 +13,12 @@
   // 조준 방향 표시: 충돌 지점을 숨기는 아주 짧고 옅은 방향 표시 전용 상수
   const AIM_GUIDE = { MIN_LEN: 72, MAX_LEN: 90, ALPHA: 0.28 };
 
+  // 구석 돌을 바깥으로 끝까지 당기는 데 필요한 화면 반폭 비율(월드/매트 1000 기준).
+  //  판 위 돌 중심은 |x|,|y| < HALF(468), 최대 파워 드래그 거리는 MAX_DRAG(168) 월드 단위다.
+  //  따라서 돌이 판 가장자리 구석에 있어도 화면 안에서 (HALF + MAX_DRAG) = 636 월드 거리를
+  //  확보해야 최대 파워까지 당길 수 있다 → 매트 크기 상한 = (화면 반폭 여유) / DRAG_REACH.
+  const DRAG_REACH = (C.HALF + C.MAX_DRAG) / 1000;
+
   function roundRectPath(ctx, x, y, w, h, r) {
     const rad = Math.min(r, w / 2, h / 2);
     ctx.beginPath();
@@ -52,13 +58,18 @@
     this.canvas.height = Math.round(H * dpr);
     const mobile = W < 860;
     this.mobile = mobile;
-    const topInset = insets && insets.top != null ? insets.top : (mobile ? 108 : 86);
-    const bottomInset = insets && insets.bottom != null ? insets.bottom : (mobile ? 52 : 58);
-    const sideInset = insets && insets.side != null ? insets.side : (mobile ? 8 : 250);
+    const topInset = insets && insets.top != null ? insets.top : (mobile ? 108 : 110);
+    const bottomInset = insets && insets.bottom != null ? insets.bottom : (mobile ? 52 : 110);
+    const sideInset = insets && insets.side != null ? insets.side : (mobile ? 36 : 250);
     this.insets = { top: topInset, bottom: bottomInset, side: sideInset };
     const availW = W - sideInset * 2;
     const availH = H - topInset - bottomInset;
-    const matPx = Math.max(140, Math.min(availW, availH));
+    // 화면 가장자리에 남길 최소 여유(px). 이 안쪽에서 구석 돌도 최대 파워까지 당길 수 있어야 한다.
+    const edgePad = mobile ? 6 : 10;
+    const clearX = W / 2 - edgePad;
+    const clearY = Math.min(topInset, bottomInset) + availH / 2 - edgePad;
+    const dragCap = Math.min(clearX, clearY) / DRAG_REACH;
+    const matPx = Math.max(140, Math.min(availW, availH, dragCap));
     this.cx = W / 2;
     this.cy = topInset + availH / 2;
     this.scale = matPx / 1000;      // 매트(월드 1000 정사각형) 기준
