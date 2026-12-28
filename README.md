@@ -160,7 +160,7 @@ python3 previews.py            # previews/ 최종 스크린샷 재생성
 ```
 
 최근 실행 결과 (2026-12-28, 이 샌드박스):
-- `test_desktop.py` — **144/144 PASS** (콘솔 에러·404·외부 요청 0건, 조준 표시·신규 대국 3종·직접 배치·localStorage·결과 화면 검증 포함)
+- `test_desktop.py` — **147/147 PASS** (콘솔 에러·404·외부 요청 0건, 조준 표시·신규 대국 3종·직접 배치·최대 12개 제한·localStorage·결과 화면 검증 포함)
 - `test_mobile.py` — **65/65 PASS** (모바일 조준 표시·회전 판·터치 직접 배치 검증 포함)
 - `test_online.py` — **55/55 PASS** (두 탭 동기화: 좌표 오차 ≤ 0.05 월드 단위 + 직접 배치 커스텀 판 온라인 동기화 검증 포함)
 - `test_online_peerjs.py` — **13 PASS / 1 SKIP** (시그널링·방 ID·초대 링크·지연 로드·타임아웃 안내 PASS, DataChannel 개통은 샌드박스 ICE 차단으로 SKIP)
