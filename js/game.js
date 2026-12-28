@@ -20,6 +20,32 @@
   function other(side) { return side === 'black' ? 'white' : 'black'; }
   function label(side) { return side === 'black' ? '흑' : '백'; }
 
+  /** 직접 배치 돌 목록 정리: {x,y,side} 또는 {i,j,side} → {side,x,y} (유효 범위·중복·최대 12개 검증) */
+  function normalizeCustomStones(list) {
+    if (!Array.isArray(list)) return null;
+    const out = [];
+    const seen = {};
+    let nb = 0, nw = 0;
+    for (let k = 0; k < list.length; k++) {
+      const s = list[k];
+      if (!s) continue;
+      const side = s.side === 'black' ? 'black' : (s.side === 'white' ? 'white' : null);
+      if (!side) continue;
+      let x, y;
+      if (typeof s.x === 'number' && typeof s.y === 'number') { x = s.x; y = s.y; }
+      else if (typeof s.i === 'number' && typeof s.j === 'number') { x = (s.i - 9) * 48; y = (s.j - 9) * 48; }
+      else continue;
+      if (!isFinite(x) || !isFinite(y)) continue;
+      if (Math.abs(x) > C.HALF || Math.abs(y) > C.HALF) continue;
+      const key = Math.round(x) + ',' + Math.round(y);
+      if (seen[key]) continue;
+      if (side === 'black') { if (nb >= 12) continue; nb++; } else { if (nw >= 12) continue; nw++; }
+      seen[key] = 1;
+      out.push({ side: side, x: x, y: y });
+    }
+    return out;
+  }
+
   function AlkkagiGame(opts) {
     opts = opts || {};
     this.opts = {
@@ -29,6 +55,7 @@
       timerSec: 0,
       faceToFace: false,
       netRole: null,       // online: 'host' | 'guest'
+      customStones: null,  // 직접 배치: [{side, x, y}] 또는 [{side, i, j}]
     };
     for (const k in opts) if (opts[k] !== undefined) this.opts[k] = opts[k];
     this.emit = opts.emit || function () {};
@@ -42,8 +69,19 @@
     this.resetRound();
   }
 
+  /** 현재 대국의 판 정의 (직접 배치면 opts.customStones 로 19줄 판 구성) */
+  AlkkagiGame.prototype.resolveBoard = function () {
+    if (this.opts.boardId === 'custom') {
+      const base = BOARDS.custom || BOARDS.classic;
+      let list = normalizeCustomStones(this.opts.customStones);
+      if (!list || !list.length) list = normalizeCustomStones(BOARDS.classic.stones);
+      return { id: 'custom', name: base.name, tag: base.tag, lines: 19, posts: [], stones: list };
+    }
+    return BOARDS[this.opts.boardId] || BOARDS.classic;
+  };
+
   AlkkagiGame.prototype.resetRound = function () {
-    const def = BOARDS[this.opts.boardId] || BOARDS.classic;
+    const def = this.resolveBoard();
     P.resetIds();
     this.board = def;
     this.posts = def.posts.map(function (p) { return { x: p.x, y: p.y, r: p.r }; });
@@ -551,5 +589,6 @@
 
   AlkkagiGame.other = other;
   AlkkagiGame.label = label;
+  AlkkagiGame.normalizeCustomStones = normalizeCustomStones;
   root.AlkkagiGame = AlkkagiGame;
 })(typeof globalThis !== 'undefined' ? globalThis : this);

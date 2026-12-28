@@ -381,21 +381,22 @@ body:not([data-screen="game"]):not([data-screen="result"]) #hint { display: none
 }
 .seg.thin .seg-btn { padding: 7px 6px; font-size: 13px; }
 
-.board-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.board-cards { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
 .board-desc { margin: 7px 2px 0; min-height: 17px; font-size: 11.5px; line-height: 1.5; color: var(--ink-faint); letter-spacing: 0.01em; text-align: center; }
 .board-card {
   display: flex; flex-direction: column; align-items: center; gap: 3px;
-  padding: 9px 6px 8px;
-  border-radius: 13px;
+  padding: 8px 3px 7px; min-width: 0;
+  border-radius: 12px;
   border: 1px solid rgba(224, 177, 98, 0.16);
   background: rgba(9, 5, 3, 0.36);
   color: var(--ink-dim);
   cursor: pointer;
   transition: border-color 0.18s, background 0.18s, box-shadow 0.18s, color 0.18s;
 }
-.board-card canvas.mini { width: 72px; height: 72px; display: block; border-radius: 9px; box-shadow: 0 4px 10px rgba(0, 0, 0, 0.4); }
-.board-card b { font-size: 13px; font-weight: 700; letter-spacing: 0.02em; }
-.board-card small { font-size: 11px; opacity: 0.7; }
+.board-card canvas.mini { width: 62px; height: 62px; display: block; border-radius: 8px; box-shadow: 0 4px 10px rgba(0, 0, 0, 0.4); flex: none; }
+.card-text { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 0; max-width: 100%; }
+.board-card b { font-size: 12px; font-weight: 700; letter-spacing: 0.01em; white-space: nowrap; }
+.board-card small { font-size: 9.5px; opacity: 0.7; white-space: nowrap; letter-spacing: -0.01em; }
 .board-card:hover:not(.on) { border-color: rgba(224, 177, 98, 0.36); color: var(--ink); }
 .board-card.on {
   color: #fcf2df;
@@ -403,6 +404,15 @@ body:not([data-screen="game"]):not([data-screen="result"]) #hint { display: none
   background: linear-gradient(180deg, rgba(224, 177, 98, 0.17), rgba(224, 177, 98, 0.05));
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 236, 200, 0.12);
 }
+.board-card.custom {
+  grid-column: 1 / -1;
+  flex-direction: row; justify-content: center; gap: 10px;
+  padding: 5px 12px;
+}
+.board-card.custom canvas.mini { width: 44px; height: 44px; border-radius: 7px; }
+.board-card.custom .card-text { align-items: flex-start; gap: 1px; }
+.board-card.custom b { font-size: 12.5px; }
+.board-card.custom small { font-size: 10px; }
 
 .opt-inline { display: grid; grid-template-columns: 1fr auto; gap: 14px; align-items: end; margin-bottom: 14px; }
 .opt-col .opt-label { margin-bottom: 6px; }
@@ -461,6 +471,83 @@ body:not([data-screen="game"]):not([data-screen="result"]) #hint { display: none
 .btn.big small { font-size: 11px; font-weight: 600; letter-spacing: 0.02em; margin-top: 2px; opacity: 0.85; }
 .btn.small { padding: 9px 14px; font-size: 13px; }
 .btn.ghost { background: transparent; border-color: rgba(224, 177, 98, 0.26); color: var(--ink-dim); }
+.btn:disabled { opacity: 0.42; cursor: not-allowed; filter: none; transform: none; }
+
+/* ═══════════════════ 직접 배치 화면 ═══════════════════ */
+#placement-ui { position: fixed; inset: 0; z-index: 26; pointer-events: none; }
+#place-top {
+  position: absolute; top: 0; left: 0; right: 0; height: 64px;
+  padding: 0 18px; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  pointer-events: none;
+}
+#place-top > * { pointer-events: auto; }
+#place-title {
+  display: flex; align-items: baseline; gap: 8px;
+  padding: 6px 14px; border-radius: 12px;
+  font-family: var(--serif); font-size: 17px; font-weight: 700; letter-spacing: 0.08em; color: #f5e8d2;
+  background: rgba(20, 13, 9, 0.76); border: 1px solid rgba(224, 177, 98, 0.24);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+}
+#place-title small { font-family: var(--sans); font-size: 11px; font-weight: 500; color: var(--ink-faint); letter-spacing: 0.04em; }
+#place-counts {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 14px; border-radius: 999px;
+  background: rgba(20, 13, 9, 0.82); border: 1px solid rgba(224, 177, 98, 0.32);
+  font-size: 13px; font-weight: 600; color: var(--ink); letter-spacing: 0.02em;
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+}
+#place-counts .place-count { display: inline-flex; align-items: center; gap: 5px; }
+#place-counts b { font-variant-numeric: tabular-nums; font-size: 15px; color: var(--gold-bright); }
+#place-counts .place-count.white b { color: var(--jade); }
+#place-counts .place-count-sep { color: var(--ink-faint); }
+#placement-ui .dot {
+  width: 11px; height: 11px; border-radius: 50%; flex: none; display: inline-block;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.55);
+}
+#placement-ui .dot.black { background: radial-gradient(circle at 35% 32%, #666b75, #1a1c21 58%, #050607); }
+#placement-ui .dot.white { background: radial-gradient(circle at 35% 32%, #fffef8, #e7dec9 62%, #b6a582); }
+#place-dock {
+  position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%);
+  width: min(860px, calc(100% - 24px)); pointer-events: auto;
+  padding: 10px 14px 7px; border-radius: 16px;
+  background: linear-gradient(180deg, rgba(38, 27, 18, 0.94), rgba(20, 13, 8, 0.96));
+  border: 1px solid rgba(224, 177, 98, 0.38);
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 232, 195, 0.08);
+  backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+}
+.place-row { display: flex; align-items: center; gap: 10px; }
+.place-row-1 { justify-content: space-between; margin-bottom: 8px; }
+.place-color {
+  display: flex; gap: 5px; padding: 4px;
+  background: rgba(9, 5, 3, 0.5); border: 1px solid rgba(224, 177, 98, 0.14); border-radius: 12px;
+}
+.place-color-btn {
+  display: flex; align-items: center; gap: 6px; padding: 7px 15px;
+  border-radius: 8px; border: 1px solid transparent; background: transparent;
+  color: var(--ink-dim); cursor: pointer; font-size: 13px;
+  transition: background 0.16s, color 0.16s, border-color 0.16s;
+}
+.place-color-btn b { font-weight: 700; }
+.place-color-btn .dot { width: 12px; height: 12px; }
+.place-color-btn.on {
+  color: #fcf2df;
+  background: linear-gradient(180deg, rgba(224, 177, 98, 0.26), rgba(224, 177, 98, 0.09));
+  border-color: rgba(224, 177, 98, 0.60);
+}
+.place-color-btn[data-color="white"].on {
+  color: #e9fff6;
+  background: linear-gradient(180deg, rgba(126, 216, 190, 0.22), rgba(126, 216, 190, 0.06));
+  border-color: rgba(126, 216, 190, 0.58);
+}
+.place-sym { display: flex; align-items: center; gap: 10px; }
+.place-tools { display: flex; gap: 6px; flex-wrap: wrap; }
+.place-start {
+  flex: 1; min-width: 210px; flex-direction: column; padding: 9px 16px; letter-spacing: 0.05em;
+}
+.place-start small { font-size: 10.5px; font-weight: 600; opacity: 0.82; letter-spacing: 0.01em; margin-top: 1px; }
+#place-hint { margin: 6px 0 0; min-height: 15px; text-align: center; font-size: 11px; letter-spacing: 0.03em; color: var(--ink-faint); }
+#place-hint.warn { color: #f3b39b; }
+body[data-screen="placement"] #stage { cursor: pointer; }
 
 .start-note { margin: 9px 0 0; text-align: center; font-size: 11.5px; letter-spacing: 0.04em; color: var(--ink-faint); }
 
@@ -728,12 +815,38 @@ body:not([data-screen="game"]):not([data-screen="result"]) #hint { display: none
   .seg-btn b { font-size: 12.5px; }
   .seg-btn small { font-size: 9.5px; }
   .seg.thin .seg-btn { padding: 6px 4px; font-size: 12px; }
-  .board-cards { gap: 6px; }
-  .board-card { padding: 6px 3px 6px; border-radius: 11px; gap: 2px; }
-  .board-card canvas.mini { width: 52px; height: 52px; border-radius: 7px; }
-  .board-card b { font-size: 11.5px; }
-  .board-card small { font-size: 9.5px; }
+  .board-cards { grid-template-columns: repeat(3, 1fr); gap: 5px; }
+  .board-card { padding: 5px 3px 5px; border-radius: 10px; gap: 2px; }
+  .board-card canvas.mini { width: 44px; height: 44px; border-radius: 6px; }
+  .card-text { gap: 1px; }
+  .board-card b { font-size: 11px; }
+  .board-card small { font-size: 8.5px; }
+  .board-card.custom { padding: 4px 10px; gap: 8px; }
+  .board-card.custom canvas.mini { width: 34px; height: 34px; border-radius: 6px; }
+  .board-card.custom b { font-size: 11.5px; }
+  .board-card.custom small { font-size: 9px; }
   .board-desc { font-size: 10px; margin-top: 5px; min-height: 15px; }
+
+  #place-top { height: 52px; padding: 0 8px; gap: 5px; }
+  #btn-place-back { padding: 7px 9px; font-size: 11.5px; }
+  #place-title { font-size: 13.5px; padding: 5px 9px; gap: 4px; letter-spacing: 0.04em; }
+  #place-title small { display: none; }
+  #place-counts { padding: 5px 9px; gap: 5px; font-size: 11.5px; }
+  #place-counts b { font-size: 13px; }
+  #place-dock { bottom: 7px; width: calc(100% - 14px); padding: 7px 9px 5px; border-radius: 13px; }
+  .place-row { gap: 6px; }
+  .place-row-1 { margin-bottom: 6px; gap: 5px; }
+  .place-color { padding: 3px; gap: 3px; border-radius: 10px; }
+  .place-color-btn { padding: 6px 8px; font-size: 11.5px; gap: 4px; }
+  .place-color-btn .dot { width: 10px; height: 10px; }
+  .place-sym { gap: 5px; }
+  .place-sym .opt-desc { font-size: 8.5px; max-width: 62px; line-height: 1.25; text-align: right; letter-spacing: -0.01em; }
+  .place-tools { gap: 4px; }
+  .place-tools .btn { padding: 7px 7px; font-size: 11px; border-radius: 9px; letter-spacing: -0.01em; }
+  .place-row-2 { gap: 5px; }
+  .place-start { min-width: 0; padding: 7px 8px; font-size: 12.5px; letter-spacing: 0.01em; border-radius: 10px; }
+  .place-start small { font-size: 8.5px; }
+  #place-hint { font-size: 9.5px; margin-top: 4px; min-height: 12px; padding: 0 2px; }
   .opt-inline { grid-template-columns: 1fr auto; gap: 8px; margin-bottom: 9px; }
   .toggle { width: 58px; height: 28px; border-radius: 14px; }
   .toggle .knob { width: 20px; height: 20px; }
@@ -771,8 +884,10 @@ body:not([data-screen="game"]):not([data-screen="result"]) #hint { display: none
   .title-card { padding-top: 14px; padding-bottom: 12px; }
   .title-block .title { font-size: 30px; }
   .seal-big { width: 42px; height: 42px; font-size: 24px; }
-  .board-card canvas.mini { width: 44px; height: 44px; }
+  .board-card canvas.mini { width: 40px; height: 40px; }
   .record-line { margin-bottom: 6px; }
+  #place-dock { padding: 6px 10px 4px; }
+  #place-hint { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

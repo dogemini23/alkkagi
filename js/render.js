@@ -10,6 +10,9 @@
   const T = root.AlkkagiTextures;
   const TAU = Math.PI * 2;
 
+  // 조준 방향 표시: 충돌 지점을 숨기는 아주 짧고 옅은 방향 표시 전용 상수
+  const AIM_GUIDE = { MIN_LEN: 72, MAX_LEN: 90, ALPHA: 0.28 };
+
   function roundRectPath(ctx, x, y, w, h, r) {
     const rad = Math.min(r, w / 2, h / 2);
     ctx.beginPath();
@@ -40,17 +43,19 @@
     this.sparks = [];
     this.rings = [];
     this.dashPhase = 0;
+    this.aimGuideDebug = { active: false, length: 0, alpha: 0, impactRing: false, dashed: false, dragging: false };
   }
 
-  Renderer.prototype.resize = function (W, H, dpr) {
+  Renderer.prototype.resize = function (W, H, dpr, insets) {
     this.W = W; this.H = H; this.dpr = dpr;
     this.canvas.width = Math.round(W * dpr);
     this.canvas.height = Math.round(H * dpr);
     const mobile = W < 860;
     this.mobile = mobile;
-    const topInset = mobile ? 108 : 86;
-    const bottomInset = mobile ? 52 : 58;
-    const sideInset = mobile ? 8 : 250;
+    const topInset = insets && insets.top != null ? insets.top : (mobile ? 108 : 86);
+    const bottomInset = insets && insets.bottom != null ? insets.bottom : (mobile ? 52 : 58);
+    const sideInset = insets && insets.side != null ? insets.side : (mobile ? 8 : 250);
+    this.insets = { top: topInset, bottom: bottomInset, side: sideInset };
     const availW = W - sideInset * 2;
     const availH = H - topInset - bottomInset;
     const matPx = Math.max(140, Math.min(availW, availH));
@@ -145,44 +150,6 @@
     }
   };
 
-  /** 조준 방향을 따라 첫 충돌(돌/기둥/가장자리) 또는 정지 지점까지의 거리 계산 */
-  Renderer.prototype.predictPath = function (g, s, angle, power) {
-    const v0 = C.V_MIN + Math.max(0, Math.min(1, power)) * (C.V_MAX - C.V_MIN);
-    const maxDist = (v0 * v0) / (2 * C.FRICTION);
-    const dx = Math.cos(angle), dy = Math.sin(angle);
-    let dHit = maxDist, hitType = null, hitObj = null;
-    const step = 3;
-    for (let t = 0; t <= maxDist; t += step) {
-      const x = s.x + dx * t, y = s.y + dy * t;
-      if (Math.abs(x) >= C.HALF || Math.abs(y) >= C.HALF) {
-        // 가장자리 교차점까지의 거리
-        let te = t;
-        if (Math.abs(x) >= C.HALF) te = (C.HALF * (dx > 0 ? 1 : -1) - s.x) / dx;
-        else te = (C.HALF * (dy > 0 ? 1 : -1) - s.y) / dy;
-        dHit = Math.min(t, Math.max(0, te)); hitType = 'edge'; break;
-      }
-      let hit = false;
-      for (let i = 0; i < g.stones.length; i++) {
-        const o = g.stones[i];
-        if (o === s || !o.onBoard) continue;
-        const rr = o.r + s.r;
-        const ax = x - o.x, ay = y - o.y;
-        if (ax * ax + ay * ay <= rr * rr) { hit = true; break; }
-      }
-      if (hit) { dHit = t; hitType = 'stone'; break; }
-      if (g.posts && g.posts.length) {
-        for (let i = 0; i < g.posts.length; i++) {
-          const p = g.posts[i];
-          const rr = p.r + s.r;
-          const ax = x - p.x, ay = y - p.y;
-          if (ax * ax + ay * ay <= rr * rr) { hit = true; break; }
-        }
-      }
-      if (hit) { dHit = t; hitType = 'post'; break; }
-    }
-    return { d: dHit, hitType: hitType, maxDist: maxDist, dx: dx, dy: dy, v0: v0 };
-  };
-
   Renderer.prototype.drawAim = function (g, aim, now) {
     const ctx = this.ctx;
     const s = g.stones.find(function (x) { return x.id === aim.stoneId && x.onBoard; });
@@ -192,53 +159,35 @@
     const cancel = !!aim.cancel;
     const dragging = !!aim.dragging;
 
-    // ── 가이드선 ──
+    // ── 아주 짧고 옅은 방향 표시 ──
+    //  긴 가이드선·첫 충돌 지점·충돌 링은 그리지 않는다. 돌 앞쪽에 짧은 점선만 옅게 그려
+    //  끝으로 갈수록 투명하게 사라진다(최대 90 월드 단위, 시작 투명도 0.28).
     if (power > 0.02 && !cancel) {
-      const path = this.predictPath(g, s, aim.angle, power);
-      const start = s.r + 3 * u;
-      const end = Math.max(start, path.d);
-      const ex = s.x + path.dx * end, ey = s.y + path.dy * end;
+      const dx = Math.cos(aim.angle), dy = Math.sin(aim.angle);
+      const len = AIM_GUIDE.MIN_LEN + (AIM_GUIDE.MAX_LEN - AIM_GUIDE.MIN_LEN) * power;
+      const start = s.r + 5;
+      const x0 = s.x + dx * start, y0 = s.y + dy * start;
+      const x1 = s.x + dx * (start + len), y1 = s.y + dy * (start + len);
+      const a0 = AIM_GUIDE.ALPHA * (dragging ? 1 : 0.8);
+      const grad = ctx.createLinearGradient(x0, y0, x1, y1);
+      grad.addColorStop(0, 'rgba(255,246,220,' + a0.toFixed(3) + ')');
+      grad.addColorStop(0.45, 'rgba(255,242,206,' + (a0 * 0.58).toFixed(3) + ')');
+      grad.addColorStop(1, 'rgba(255,240,200,0)');
 
       ctx.save();
       ctx.lineCap = 'round';
-      ctx.setLineDash([9 * u, 8 * u]);
-      ctx.lineDashOffset = -this.dashPhase * u;
-      ctx.strokeStyle = dragging ? 'rgba(255,245,216,0.86)' : 'rgba(255,245,216,0.55)';
-      ctx.lineWidth = 3.2 * u;
-      ctx.shadowColor = 'rgba(255,206,120,0.8)';
-      ctx.shadowBlur = 10;
+      ctx.setLineDash([5 * u, 5.5 * u]);
+      ctx.lineDashOffset = -this.dashPhase * u * 0.35;
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = 2.2 * u;
       ctx.beginPath();
-      ctx.moveTo(s.x + path.dx * start, s.y + path.dy * start);
-      ctx.lineTo(ex, ey);
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
       ctx.stroke();
-      ctx.setLineDash([]);
-      ctx.shadowBlur = 0;
-
-      const pulse = 0.5 + 0.5 * Math.sin(now * 0.008);
-      if (path.hitType === 'stone' || path.hitType === 'post') {
-        // 첫 충돌 지점 링
-        ctx.beginPath();
-        ctx.arc(ex, ey, (7 + pulse * 2.5) * u, 0, TAU);
-        ctx.strokeStyle = 'rgba(255,228,152,0.95)';
-        ctx.lineWidth = 2.6 * u;
-        ctx.shadowColor = 'rgba(255,210,120,0.9)'; ctx.shadowBlur = 8;
-        ctx.stroke();
-        ctx.shadowBlur = 0;
-        ctx.beginPath();
-        ctx.arc(ex, ey, 2.2 * u, 0, TAU);
-        ctx.fillStyle = 'rgba(255,246,220,0.95)'; ctx.fill();
-      } else if (path.hitType === 'edge') {
-        // 판 가장자리 도달 표시
-        ctx.beginPath();
-        ctx.arc(ex, ey, 4.5 * u, 0, TAU);
-        ctx.strokeStyle = 'rgba(255,220,170,0.8)'; ctx.lineWidth = 2.2 * u; ctx.stroke();
-      } else {
-        // 정지 예상 지점
-        ctx.beginPath();
-        ctx.arc(ex, ey, (3.2 + pulse * 1.4) * u, 0, TAU);
-        ctx.fillStyle = 'rgba(255,244,214,0.6)'; ctx.fill();
-      }
       ctx.restore();
+      this.aimGuideDebug = { active: true, length: len, alpha: a0, impactRing: false, dashed: true, dragging: dragging };
+    } else {
+      this.aimGuideDebug = { active: false, length: 0, alpha: 0, impactRing: false, dashed: false, dragging: dragging };
     }
 
     // ── 파워 링 ──
@@ -257,15 +206,15 @@
       const a0 = -Math.PI / 2;
       const a1 = a0 + TAU * Math.max(0.04, power);
       ctx.beginPath(); ctx.arc(s.x, s.y, ringR, a0, a1);
-      ctx.strokeStyle = 'rgba(' + rgb + ',0.96)';
+      ctx.strokeStyle = 'rgba(' + rgb + ',0.92)';
       ctx.lineWidth = ringW; ctx.lineCap = 'round';
-      ctx.shadowColor = 'rgba(' + rgb + ',0.95)'; ctx.shadowBlur = 12;
+      ctx.shadowColor = 'rgba(' + rgb + ',0.85)'; ctx.shadowBlur = 9;
       ctx.stroke();
       ctx.shadowBlur = 0;
       if (power >= 0.995) {
         const p2 = 0.5 + 0.5 * Math.sin(now * 0.014);
         ctx.beginPath(); ctx.arc(s.x, s.y, ringR + (5 + p2 * 3) * u, 0, TAU);
-        ctx.strokeStyle = 'rgba(255,120,80,' + (0.35 + 0.45 * p2).toFixed(3) + ')';
+        ctx.strokeStyle = 'rgba(255,120,80,' + (0.30 + 0.40 * p2).toFixed(3) + ')';
         ctx.lineWidth = 2 * u; ctx.stroke();
       }
     }
@@ -277,19 +226,42 @@
       ctx.save();
       ctx.lineCap = 'round';
       ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(px, py);
-      ctx.strokeStyle = 'rgba(22,13,7,0.55)'; ctx.lineWidth = 8.5 * u; ctx.stroke();
+      ctx.strokeStyle = 'rgba(22,13,7,0.48)'; ctx.lineWidth = 7.6 * u; ctx.stroke();
       ctx.beginPath(); ctx.moveTo(s.x, s.y); ctx.lineTo(px, py);
-      ctx.strokeStyle = cancel ? 'rgba(196,188,174,0.75)' : 'rgba(248,232,196,0.94)';
-      ctx.lineWidth = 3.2 * u; ctx.stroke();
+      ctx.strokeStyle = cancel ? 'rgba(196,188,174,0.7)' : 'rgba(248,232,196,0.86)';
+      ctx.lineWidth = 2.8 * u; ctx.stroke();
       // 손잡이
-      ctx.beginPath(); ctx.arc(px, py, 11.5 * u, 0, TAU);
-      ctx.fillStyle = cancel ? 'rgba(126,118,108,0.92)' : 'rgba(251,243,226,0.97)';
-      ctx.shadowColor = 'rgba(0,0,0,0.45)'; ctx.shadowBlur = 8 * u; ctx.shadowOffsetY = 2 * u;
+      ctx.beginPath(); ctx.arc(px, py, 10.5 * u, 0, TAU);
+      ctx.fillStyle = cancel ? 'rgba(126,118,108,0.9)' : 'rgba(251,243,226,0.93)';
+      ctx.shadowColor = 'rgba(0,0,0,0.4)'; ctx.shadowBlur = 7 * u; ctx.shadowOffsetY = 2 * u;
       ctx.fill();
       ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
-      ctx.strokeStyle = 'rgba(46,30,16,0.62)'; ctx.lineWidth = 2.2 * u; ctx.stroke();
-      ctx.beginPath(); ctx.arc(px, py, 4.2 * u, 0, TAU);
-      ctx.fillStyle = 'rgba(64,42,22,0.8)'; ctx.fill();
+      ctx.strokeStyle = 'rgba(46,30,16,0.58)'; ctx.lineWidth = 2 * u; ctx.stroke();
+      ctx.beginPath(); ctx.arc(px, py, 3.8 * u, 0, TAU);
+      ctx.fillStyle = 'rgba(64,42,22,0.76)'; ctx.fill();
+      ctx.restore();
+    }
+  };
+
+  /** 직접 배치 화면: 교차점에 놓일 돌 미리보기(고스트) */
+  Renderer.prototype.drawPlaceGhost = function (ghost, A) {
+    if (!ghost || !ghost.items || !ghost.items.length) return;
+    const ctx = this.ctx;
+    for (let k = 0; k < ghost.items.length; k++) {
+      const it = ghost.items[k];
+      const wx = (it.i - 9) * 48, wy = (it.j - 9) * 48;
+      const sp = it.side === 'black' ? A.stoneBlack : A.stoneWhite;
+      const rr = 22 * 1.07;
+      ctx.save();
+      ctx.globalAlpha = it.primary ? 0.40 : 0.26;
+      ctx.drawImage(sp, wx - rr, wy - rr, rr * 2, rr * 2);
+      ctx.globalAlpha = 1;
+      if (it.primary) {
+        ctx.beginPath(); ctx.arc(wx, wy, 22 + 3.5, 0, TAU);
+        ctx.strokeStyle = it.side === 'black' ? 'rgba(246,198,104,0.62)' : 'rgba(126,216,190,0.62)';
+        ctx.lineWidth = 2.2;
+        ctx.stroke();
+      }
       ctx.restore();
     }
   };
@@ -436,6 +408,7 @@
         power: opts.aiAim.power, dragging: false, cancel: false,
       }, now);
     }
+    if (opts.placeGhost) this.drawPlaceGhost(opts.placeGhost, A);
 
     // 장외 낙하 돌 (그림자가 벌어지며 작아진다)
     const sinR = Math.sin(this.rot), cosR = Math.cos(this.rot);

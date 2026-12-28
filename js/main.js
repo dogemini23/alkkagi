@@ -7,6 +7,8 @@
   const BOARDS = window.AlkkagiBoards;
   const DEFS = BOARDS.DEFS;
   const ORDER = BOARDS.ORDER;
+  const CUSTOM_ID = BOARDS.CUSTOM_ID || 'custom';
+  const SP = BOARDS.SP || 48;
   const T = window.AlkkagiTextures;
   const Sfx = window.AlkkagiAudio;
   const AI = window.AlkkagiAI;
@@ -19,7 +21,7 @@
   const renderer = new Renderer(canvas);
   const TAU = Math.PI * 2;
 
-  /* ════════════════ 저장소 (설정 + 전적) ════════════════ */
+  /* ════════════════ 저장소 (설정 + 전적 + 직접 배치) ════════════════ */
   const STORE_KEY = 'alkkagi.v1';
   const settings = {
     mode: 'local',        // 'local' | 'online' | 'ai'
@@ -27,8 +29,47 @@
     board: 'classic',
     timer: 0,             // 0 | 15 | 20
     f2f: window.innerWidth < 860,
+    customSym: true,      // 직접 배치 180° 대칭 자동 배치
   };
   const record = { blackWins: 0, whiteWins: 0, draws: 0 };
+
+  function classicCustomStones() {
+    return DEFS.classic.stones.map(function (s) {
+      return { side: s.side, i: Math.round(s.x / SP + 9), j: Math.round(s.y / SP + 9) };
+    });
+  }
+
+  /** 직접 배치 돌 목록을 19×19 교차점 {side,i,j} 로 정리 (범위·중복·색별 1~12개 검증) */
+  function gridFromList(list) {
+    if (!Array.isArray(list)) return null;
+    const out = [], seen = {};
+    let nb = 0, nw = 0;
+    for (let k = 0; k < list.length; k++) {
+      const s = list[k];
+      if (!s) continue;
+      const side = s.side === 'black' ? 'black' : (s.side === 'white' ? 'white' : null);
+      if (!side) continue;
+      let i, j;
+      if (Number.isInteger(s.i) && Number.isInteger(s.j)) { i = s.i; j = s.j; }
+      else if (typeof s.x === 'number' && typeof s.y === 'number') {
+        i = Math.round(s.x / SP + 9); j = Math.round(s.y / SP + 9);
+      } else continue;
+      if (!(i >= 0 && i <= 18 && j >= 0 && j <= 18)) continue;
+      const key = i + ',' + j;
+      if (seen[key]) continue;
+      if (side === 'black') { if (nb >= 12) continue; nb++; } else { if (nw >= 12) continue; nw++; }
+      seen[key] = 1;
+      out.push({ side: side, i: i, j: j });
+    }
+    if (nb < 1 || nw < 1) return null;
+    return out;
+  }
+
+  function cloneStones(list) {
+    return (list || []).map(function (s) { return { side: s.side, i: s.i, j: s.j }; });
+  }
+
+  let customStones = classicCustomStones(); // 마지막으로 저장된 유효한 직접 배치
 
   (function loadStore() {
     try {
@@ -42,23 +83,31 @@
         if (DEFS[s.board]) settings.board = s.board;
         if (s.timer === 0 || s.timer === 15 || s.timer === 20) settings.timer = s.timer;
         if (typeof s.f2f === 'boolean') settings.f2f = s.f2f;
+        if (typeof s.customSym === 'boolean') settings.customSym = s.customSym;
       }
       if (data && data.record) {
         record.blackWins = Math.max(0, data.record.blackWins | 0);
         record.whiteWins = Math.max(0, data.record.whiteWins | 0);
         record.draws = Math.max(0, data.record.draws | 0);
       }
+      const cs = gridFromList(data && data.customStones);
+      if (cs) customStones = cs;
     } catch (e) { /* noop */ }
   })();
 
   function saveStore() {
-    try { window.localStorage.setItem(STORE_KEY, JSON.stringify({ settings: settings, record: record })); } catch (e) {}
+    try {
+      window.localStorage.setItem(STORE_KEY, JSON.stringify({
+        settings: settings, record: record, customStones: customStones,
+      }));
+    } catch (e) {}
   }
 
   /* ════════════════ 전역 상태 ════════════════ */
   let game = null;           // 현재 대국 (local | ai | online)
   let demo = null;           // 타이틀 배경 (attract)
-  let screen = 'title';      // 'title' | 'lobby' | 'join' | 'game' | 'result'
+  let screen = 'title';      // 'title' | 'lobby' | 'join' | 'game' | 'result' | 'placement'
+  let placement = null;      // 직접 배치 편집 상태
   let net = null;            // 온라인 Net
   let netRole = null;        // 'host' | 'guest'
   let onlineConfig = null;   // {boardId, timerSec}
@@ -76,17 +125,27 @@
   let noticeAction = null;
 
   /* ════════════════ 화면 전환 ════════════════ */
+  function makeDemo() {
+    return new Game({
+      mode: 'attract', boardId: settings.board,
+      customStones: settings.board === CUSTOM_ID ? cloneStones(customStones) : null,
+    });
+  }
+
   function setScreen(name) {
+    const wasPlacement = screen === 'placement';
     screen = name;
     document.body.dataset.screen = name;
     $('screen-title').classList.toggle('hidden', name !== 'title');
     $('screen-lobby').classList.toggle('hidden', name !== 'lobby');
     $('screen-join').classList.toggle('hidden', name !== 'join');
     $('screen-result').classList.toggle('hidden', name !== 'result');
+    $('placement-ui').classList.toggle('hidden', name !== 'placement');
     if (name === 'title' || name === 'lobby' || name === 'join') {
       hideToast();
-      if (!demo) demo = new Game({ mode: 'attract', boardId: settings.board });
+      if (!demo) demo = makeDemo();
     }
+    if (wasPlacement !== (name === 'placement')) resizeRenderer();
   }
 
   /* ════════════════ 토스트 / 모달 ════════════════ */
@@ -139,6 +198,38 @@
 
   function sendSnap() { if (isOnlineHost() && game) sendNet(Object.assign({ t: 'snap' }, game.snapshot())); }
   function sendClock() { if (isOnlineHost() && game) sendNet(Object.assign({ t: 'clock' }, game.clock(), { ai: null })); }
+
+  function parseOnlineConfig(cfg) {
+    const boardId = (cfg && DEFS[cfg.boardId]) ? cfg.boardId : 'classic';
+    let stones = null;
+    if (boardId === CUSTOM_ID) {
+      stones = gridFromList(cfg && cfg.customStones) || classicCustomStones();
+    }
+    return { boardId: boardId, timerSec: (cfg && cfg.timerSec) || 0, customStones: stones };
+  }
+
+  function sameStoneList(a, b) {
+    if (!a && !b) return true;
+    if (!a || !b || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      const x = a[i], y = b[i];
+      if (!x || !y || x.side !== y.side) return false;
+      const xi = x.i != null ? x.i : Math.round(x.x / SP + 9), xj = x.j != null ? x.j : Math.round(x.y / SP + 9);
+      const yi = y.i != null ? y.i : Math.round(y.x / SP + 9), yj = y.j != null ? y.j : Math.round(y.y / SP + 9);
+      if (xi !== yi || xj !== yj) return false;
+    }
+    return true;
+  }
+
+  function onlineConfigLabel(cfg) {
+    const timerText = cfg.timerSec ? cfg.timerSec + '초' : '없음';
+    if (cfg.boardId === CUSTOM_ID && cfg.customStones) {
+      const c = { black: 0, white: 0 };
+      cfg.customStones.forEach(function (s) { c[s.side]++; });
+      return '직접 배치 · 흑 ' + c.black + ' · 백 ' + c.white + ' · 턴 제한 ' + timerText;
+    }
+    return DEFS[cfg.boardId].name + ' · 턴 제한 ' + timerText;
+  }
 
   /* ════════════════ 게임 이벤트 (로컬 · AI · 온라인 호스트) ════════════════ */
   function onGameEvent(type, data) {
@@ -278,10 +369,7 @@
     if (!msg || typeof msg !== 'object') return;
     switch (msg.t) {
       case 'hello':
-        onlineConfig = {
-          boardId: (msg.config && DEFS[msg.config.boardId]) ? msg.config.boardId : 'classic',
-          timerSec: (msg.config && msg.config.timerSec) || 0,
-        };
+        onlineConfig = parseOnlineConfig(msg.config);
         sendNet({ t: 'ready' });
         break;
       case 'start':
@@ -317,14 +405,13 @@
   }
 
   function guestApplyStart(msg) {
-    onlineConfig = {
-      boardId: (msg.config && DEFS[msg.config.boardId]) ? msg.config.boardId : 'classic',
-      timerSec: (msg.config && msg.config.timerSec) || 0,
-    };
-    if (!game || game.mode !== 'online' || game.opts.boardId !== onlineConfig.boardId || game.opts.timerSec !== onlineConfig.timerSec) {
+    onlineConfig = parseOnlineConfig(msg.config);
+    const cfgStones = onlineConfig.customStones ? cloneStones(onlineConfig.customStones) : null;
+    if (!game || game.mode !== 'online' || game.opts.boardId !== onlineConfig.boardId || game.opts.timerSec !== onlineConfig.timerSec || !sameStoneList(game.opts.customStones, cfgStones)) {
       game = new Game({
         mode: 'online', netRole: 'guest',
         boardId: onlineConfig.boardId, timerSec: onlineConfig.timerSec,
+        customStones: cfgStones,
         emit: onGuestEvent,
       });
     } else {
@@ -361,12 +448,14 @@
   }
 
   function startOnlineHostGame() {
-    if (game && game.mode === 'online' && game.netRole === 'host' && game.opts.boardId === onlineConfig.boardId && game.opts.timerSec === onlineConfig.timerSec) {
+    const cfgStones = onlineConfig.customStones ? cloneStones(onlineConfig.customStones) : null;
+    if (game && game.mode === 'online' && game.netRole === 'host' && game.opts.boardId === onlineConfig.boardId && game.opts.timerSec === onlineConfig.timerSec && sameStoneList(game.opts.customStones, cfgStones)) {
       game.resetRound();
     } else {
       game = new Game({
         mode: 'online', netRole: 'host',
         boardId: onlineConfig.boardId, timerSec: onlineConfig.timerSec,
+        customStones: cfgStones,
         emit: onGameEvent,
       });
     }
@@ -416,14 +505,17 @@
   function hostCreateRoom() {
     Sfx.unlock();
     closeNet();
-    onlineConfig = { boardId: settings.board, timerSec: settings.timer };
+    onlineConfig = {
+      boardId: settings.board, timerSec: settings.timer,
+      customStones: settings.board === CUSTOM_ID ? cloneStones(customStones) : null,
+    };
     netRole = 'host';
     netWarn = false;
 
     const code = Online.genCode();
     $('lobby-code').textContent = code;
     $('invite-link').value = Online.roomLink(code);
-    $('lobby-config').textContent = DEFS[onlineConfig.boardId].name + ' · 턴 제한 ' + (onlineConfig.timerSec ? onlineConfig.timerSec + '초' : '없음');
+    $('lobby-config').textContent = onlineConfigLabel(onlineConfig);
     $('lobby-note').textContent = '친구에게 링크를 보내거나 방 코드를 알려 주세요. 링크를 연 친구는 자동으로 입장합니다.';
     setLobbyStatus('친구의 입장을 기다리는 중…', 'wait');
     setScreen('lobby');
@@ -519,6 +611,7 @@
       difficulty: settings.difficulty,
       timerSec: settings.timer,
       faceToFace: settings.mode === 'local' && settings.f2f,
+      customStones: settings.board === CUSTOM_ID ? cloneStones(customStones) : null,
       emit: onGameEvent,
     };
     game = new Game(cfg);
@@ -537,15 +630,17 @@
     hideNotice();
     closeRules();
     game = null;
+    placement = null;
     lastResultInfo = null;
     drag = null;
     netRole = null;
     onlineConfig = null;
     netWarn = false;
     renderer.rot = 0; renderer.rotTarget = 0;
-    demo = new Game({ mode: 'attract', boardId: settings.board });
+    demo = makeDemo();
     setScreen('title');
     refreshTitleUi();
+    redrawMinis();
   }
 
   function onRematchClick() {
@@ -597,6 +692,11 @@
       '<div class="stat"><span class="stat-label">둔 수</span><b class="stat-val">' + moves + '수</b></div>' +
       '<div class="stat"><span class="stat-label">누적 전적</span><b class="stat-val">흑 ' + record.blackWins + '승 · 백 ' + record.whiteWins + '승</b></div>';
     $('result-record').textContent = record.draws ? '무승부 ' + record.draws + '회' : '';
+
+    const isCustom = game && game.opts.boardId === CUSTOM_ID;
+    const isGuest = game && game.mode === 'online' && netRole === 'guest';
+    $('btn-rematch').textContent = isCustom ? '같은 배치 재대국' : '재대결';
+    $('btn-edit-place').classList.toggle('hidden', !(isCustom && !isGuest));
   }
 
   /* ════════════════ HUD ════════════════ */
@@ -742,34 +842,297 @@
 
     $('online-panel').hidden = settings.mode !== 'online';
     $('local-panel').hidden = settings.mode === 'online';
+    const onlineNote = $('online-note');
+    if (onlineNote) {
+      onlineNote.innerHTML = settings.board === CUSTOM_ID
+        ? '방 만들기를 누르면 먼저 <b>직접 배치</b> 화면이 열립니다. 방을 만든 사람이 <b>흑돌</b>로 먼저 둡니다.'
+        : '방을 만든 사람이 <b>흑돌</b>로 먼저 둡니다. 서로 다른 기기·다른 와이파이에서도 연결됩니다.';
+    }
     if (settings.mode === 'ai') {
       $('start-note').textContent = '컴퓨터 실력 ' + AI.DIFF[settings.difficulty].label + ' · 흑(나)부터 시작합니다';
+    } else if (settings.board === CUSTOM_ID) {
+      $('start-note').textContent = '누르면 직접 배치 화면이 열립니다 · 클래식 19줄';
     } else {
       $('start-note').textContent = '흑(1P)부터 번갈아 쏩니다 · 드래그 중 Esc 로 취소';
     }
+    $('btn-start').textContent = settings.board === CUSTOM_ID ? '배치 편집 · 대국 시작' : '대국 시작';
     refreshRecordUi();
   }
 
   function buildBoardCards() {
     const wrap = $('opt-board');
     wrap.innerHTML = '';
-    ORDER.forEach(function (id) {
+    const ids = ORDER.concat([CUSTOM_ID]);
+    ids.forEach(function (id) {
       const d = DEFS[id];
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = 'board-card';
+      btn.className = 'board-card' + (id === CUSTOM_ID ? ' custom' : '');
       btn.dataset.board = id;
-      btn.innerHTML = '<canvas class="mini" aria-hidden="true"></canvas><b>' + d.name + '</b><small>' + d.tag + '</small>';
+      btn.innerHTML = '<canvas class="mini" aria-hidden="true"></canvas><span class="card-text"><b>' + d.name + '</b><small>' + d.tag + '</small></span>';
       wrap.appendChild(btn);
     });
     redrawMinis();
   }
 
+  function customMiniDef() {
+    const list = customStones.map(function (s) {
+      return { side: s.side, x: (s.i - 9) * SP, y: (s.j - 9) * SP };
+    });
+    return {
+      id: 'custom', name: DEFS.custom.name, tag: DEFS.custom.tag, desc: DEFS.custom.desc,
+      lines: 19, posts: [], stones: list.length ? list : DEFS.custom.stones,
+    };
+  }
+
   function redrawMinis() {
     document.querySelectorAll('#opt-board .board-card').forEach(function (card) {
       const cv = card.querySelector('canvas');
-      if (cv) T.drawMini(cv, DEFS[card.dataset.board]);
+      if (!cv) return;
+      const id = card.dataset.board;
+      T.drawMini(cv, id === CUSTOM_ID ? customMiniDef() : DEFS[id]);
     });
+  }
+
+  /* ════════════════ 직접 배치 (클래식 19줄 자유 배치) ════════════════ */
+  function countPlaceStones(list) {
+    let b = 0, w = 0;
+    for (let i = 0; i < list.length; i++) {
+      if (list[i].side === 'black') b++; else w++;
+    }
+    return { black: b, white: w };
+  }
+
+  function findPlaceStone(i, j) {
+    if (!placement) return null;
+    for (let k = 0; k < placement.stones.length; k++) {
+      const s = placement.stones[k];
+      if (s.i === i && s.j === j) return s;
+    }
+    return null;
+  }
+
+  function rebuildPlacementBoard() {
+    if (!placement) return;
+    const stones = placement.stones.map(function (s, idx) {
+      const x = (s.i - 9) * SP, y = (s.j - 9) * SP;
+      return {
+        id: idx + 1, side: s.side, x: x, y: y, rx: x, ry: y, r: C.STONE_R,
+        vx: 0, vy: 0, onBoard: true, falling: false, out: false, fallT: 0,
+      };
+    });
+    placement.board = {
+      id: CUSTOM_ID, stones: stones, posts: [],
+      turn: placement.color, phase: 'aim', opts: { boardId: CUSTOM_ID },
+    };
+  }
+
+  function defaultPlaceHint() {
+    if (!placement) return '';
+    return placement.symmetry
+      ? '빈 교차점을 누르면 180° 대칭으로 흑·백이 함께 놓입니다 · 같은 돌을 다시 누르면 함께 지워집니다'
+      : '빈 교차점을 누르면 돌이 놓입니다 · 같은 돌을 다시 누르면 지워집니다';
+  }
+
+  function refreshPlacementUi() {
+    if (!placement) return;
+    const c = countPlaceStones(placement.stones);
+    $('place-count-black').textContent = String(c.black);
+    $('place-count-white').textContent = String(c.white);
+    document.querySelectorAll('#place-color .place-color-btn').forEach(function (b) {
+      b.classList.toggle('on', b.dataset.color === placement.color);
+    });
+    const sym = $('opt-place-sym');
+    sym.setAttribute('aria-pressed', placement.symmetry ? 'true' : 'false');
+    sym.querySelector('.toggle-text').textContent = placement.symmetry ? '켬' : '끔';
+    $('btn-place-undo').disabled = placement.history.length === 0;
+    $('btn-place-clear').disabled = placement.stones.length === 0;
+    const valid = c.black >= 1 && c.white >= 1 && c.black <= 12 && c.white <= 12;
+    $('btn-place-start').disabled = !valid;
+    const online = settings.mode === 'online';
+    $('btn-place-start-label').textContent = online ? '이 배치로 방 만들기' : '이 배치로 대국 시작';
+    $('place-start-sub').textContent = '흑 ' + c.black + ' · 백 ' + c.white + ' · 클래식 19줄';
+    clearTimeout(placement.msgTimer);
+    placement.msgTimer = 0;
+    const hint = $('place-hint');
+    hint.classList.toggle('warn', !valid);
+    hint.textContent = valid ? defaultPlaceHint() : '흑·백 돌을 각각 1개 이상 놓아 주세요 (각 최대 12개)';
+  }
+
+  function showPlaceMsg(text) {
+    if (!placement) return;
+    const el = $('place-hint');
+    el.textContent = text;
+    el.classList.add('warn');
+    clearTimeout(placement.msgTimer);
+    placement.msgTimer = setTimeout(function () {
+      if (placement && screen === 'placement') refreshPlacementUi();
+    }, 2300);
+  }
+
+  function commitPlacement() {
+    if (!placement) return;
+    rebuildPlacementBoard();
+    const c = countPlaceStones(placement.stones);
+    if (c.black >= 1 && c.white >= 1) {
+      customStones = cloneStones(placement.stones);
+      saveStore();
+    }
+    refreshPlacementUi();
+    redrawMinis();
+  }
+
+  function placeTap(i, j) {
+    if (!placement) return;
+    const color = placement.color;
+    const opp = color === 'black' ? 'white' : 'black';
+    const sym = !!placement.symmetry;
+    const mi = 18 - i, mj = 18 - j;
+    const isCenter = (mi === i && mj === j);
+    const before = cloneStones(placement.stones);
+    const c = countPlaceStones(placement.stones);
+    const existing = findPlaceStone(i, j);
+
+    if (existing) {
+      if (existing.side !== color) {
+        showPlaceMsg('다른 색 돌이에요 · 그 색을 선택해 누르면 지울 수 있어요');
+        return;
+      }
+      // 같은 색 돌을 다시 누르면 제거 (대칭이 켜져 있으면 반대편 짝 돌도 함께 제거)
+      placement.stones = placement.stones.filter(function (s) { return !(s.i === i && s.j === j); });
+      if (sym && !isCenter) {
+        const m = findPlaceStone(mi, mj);
+        if (m && m.side === opp) {
+          placement.stones = placement.stones.filter(function (s) { return !(s.i === mi && s.j === mj); });
+        }
+      }
+      placement.history.push(before);
+      if (placement.history.length > 80) placement.history.shift();
+      commitPlacement();
+      Sfx.ui();
+      return;
+    }
+
+    if (sym && isCenter) {
+      showPlaceMsg('대칭 자동 배치에서는 중앙점에 놓을 수 없어요 (대칭을 끄면 놓을 수 있어요)');
+      return;
+    }
+
+    let addB = color === 'black' ? 1 : 0;
+    let addW = color === 'white' ? 1 : 0;
+    let mirrorStone = null;
+    if (sym && !isCenter) {
+      mirrorStone = findPlaceStone(mi, mj);
+      if (mirrorStone && mirrorStone.side === color) {
+        showPlaceMsg('대칭 위치에 같은 색 돌이 있어요 · 대칭을 끄거나 그 돌을 지워 주세요');
+        return;
+      }
+      if (!mirrorStone) {
+        if (opp === 'black') addB++; else addW++;
+      }
+    }
+    if (c.black + addB > 12 || c.white + addW > 12) {
+      showPlaceMsg('각 색 돌은 최대 12개까지 놓을 수 있어요');
+      return;
+    }
+
+    placement.stones.push({ side: color, i: i, j: j });
+    if (sym && !isCenter && !mirrorStone) {
+      placement.stones.push({ side: opp, i: mi, j: mj });
+    }
+    placement.history.push(before);
+    if (placement.history.length > 80) placement.history.shift();
+    commitPlacement();
+    Sfx.pick();
+  }
+
+  function placementUndo() {
+    if (!placement || !placement.history.length) return;
+    placement.stones = placement.history.pop();
+    commitPlacement();
+    Sfx.ui();
+  }
+
+  function placementDefault() {
+    if (!placement) return;
+    placement.history.push(cloneStones(placement.stones));
+    if (placement.history.length > 80) placement.history.shift();
+    placement.stones = classicCustomStones();
+    commitPlacement();
+    Sfx.ui();
+  }
+
+  function placementClear() {
+    if (!placement || !placement.stones.length) return;
+    placement.history.push(cloneStones(placement.stones));
+    if (placement.history.length > 80) placement.history.shift();
+    placement.stones = [];
+    commitPlacement();
+    Sfx.ui();
+  }
+
+  function goPlacement() {
+    Sfx.unlock();
+    let src = customStones;
+    if (game && game.opts && game.opts.boardId === CUSTOM_ID && Array.isArray(game.opts.customStones)) {
+      src = game.opts.customStones;
+    }
+    const san = gridFromList(src) || classicCustomStones();
+    closeNet();
+    netRole = null;
+    onlineConfig = null;
+    netWarn = false;
+    game = null;
+    lastResultInfo = null;
+    drag = null;
+    hideNotice();
+    hideToast();
+    placement = {
+      stones: cloneStones(san), color: 'black', symmetry: settings.customSym !== false,
+      history: [], ghost: null, msgTimer: 0, board: null,
+    };
+    rebuildPlacementBoard();
+    renderer.rot = 0; renderer.rotTarget = 0;
+    setScreen('placement');
+    refreshPlacementUi();
+  }
+
+  function startFromPlacement() {
+    if (!placement) return;
+    const c = countPlaceStones(placement.stones);
+    if (c.black < 1 || c.white < 1 || c.black > 12 || c.white > 12) {
+      showPlaceMsg('흑·백 돌을 각각 1개 이상 놓아 주세요 (각 최대 12개)');
+      return;
+    }
+    customStones = cloneStones(placement.stones);
+    saveStore();
+    Sfx.unlock();
+    Sfx.ui();
+    if (settings.mode === 'online') hostCreateRoom();
+    else startLocalGame();
+  }
+
+  function cellFromPoint(sx, sy) {
+    const w = renderer.screenToWorld(sx, sy);
+    if (Math.abs(w.x) > C.HALF || Math.abs(w.y) > C.HALF) return null;
+    const i = Math.max(0, Math.min(18, Math.round(w.x / SP + 9)));
+    const j = Math.max(0, Math.min(18, Math.round(w.y / SP + 9)));
+    return { i: i, j: j };
+  }
+
+  function buildPlaceGhost() {
+    if (!placement || !placement.ghost) return null;
+    const i = placement.ghost.i, j = placement.ghost.j;
+    if (findPlaceStone(i, j)) return null;
+    if (placement.symmetry && i === 18 - i && j === 18 - j) return null;
+    const items = [{ i: i, j: j, side: placement.color, primary: true }];
+    if (placement.symmetry) {
+      const mi = 18 - i, mj = 18 - j;
+      if (!findPlaceStone(mi, mj)) {
+        items.push({ i: mi, j: mj, side: placement.color === 'black' ? 'white' : 'black', primary: false });
+      }
+    }
+    return { items: items };
   }
 
   /* ════════════════ 입력: 새총 드래그 ════════════════ */
@@ -803,6 +1166,15 @@
   }
 
   function onPointerDown(e) {
+    if (screen === 'placement') {
+      if (e.button != null && e.button !== 0) return;
+      Sfx.unlock();
+      const cell = cellFromPoint(e.clientX, e.clientY);
+      if (!cell) return;
+      e.preventDefault();
+      placeTap(cell.i, cell.j);
+      return;
+    }
     if (screen !== 'game' || !game) return;
     Sfx.unlock();
     if (e.button != null && e.button !== 0) return;
@@ -826,6 +1198,10 @@
   }
 
   function onPointerMove(e) {
+    if (screen === 'placement') {
+      if (placement) placement.ghost = cellFromPoint(e.clientX, e.clientY);
+      return;
+    }
     if (!drag) return;
     const w = renderer.screenToWorld(e.clientX, e.clientY);
     drag.pointer = w;
@@ -845,7 +1221,8 @@
   function onKeyDown(e) {
     if (e.key === 'Escape') {
       if (!$('modal-rules').classList.contains('hidden')) { closeRules(); return; }
-      if (drag) { cancelDrag(); Sfx.ui(); }
+      if (drag) { cancelDrag(); Sfx.ui(); return; }
+      if (screen === 'placement') { Sfx.ui(); goTitle(); return; }
       return;
     }
     if (e.key === 'm' || e.key === 'M') {
@@ -867,10 +1244,17 @@
   }
 
   /* ════════════════ 렌더 크기 ════════════════ */
+  function placementInsets() {
+    const mobile = window.innerWidth < 860;
+    return mobile
+      ? { top: 54, bottom: 146, side: 8 }
+      : { top: 72, bottom: 166, side: 240 };
+  }
+
   function resizeRenderer() {
     const W = window.innerWidth, H = window.innerHeight;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    renderer.resize(W, H, dpr);
+    renderer.resize(W, H, dpr, screen === 'placement' ? placementInsets() : undefined);
     redrawMinis();
   }
 
@@ -882,9 +1266,9 @@
     if (now < hitstopUntil) dt = 0;
 
     const inGame = screen === 'game' || screen === 'result';
-    const active = inGame ? game : demo;
+    const active = screen === 'placement' ? (placement ? placement.board : null) : (inGame ? game : demo);
 
-    if (active) active.update(dt);
+    if (active && active.update) active.update(dt);
 
     // 마주보기: 백 차례에 판 180° 회전 (대국 중에만 계산, 결과 화면에선 유지)
     let rotTarget = renderer.rotTarget;
@@ -940,6 +1324,7 @@
       aim: aim,
       aiAim: aiAim,
       showTurnRing: inGame && !!game && game.phase !== 'over',
+      placeGhost: screen === 'placement' ? buildPlaceGhost() : null,
     });
 
     window.requestAnimationFrame(frame);
@@ -972,8 +1357,9 @@
       Sfx.unlock(); Sfx.ui();
       settings.board = card.dataset.board;
       saveStore();
-      demo = new Game({ mode: 'attract', boardId: settings.board });
+      demo = makeDemo();
       refreshTitleUi();
+      redrawMinis();
     });
     // 턴 제한
     document.querySelectorAll('#opt-timer .seg-btn').forEach(function (b) {
@@ -992,9 +1378,40 @@
       refreshTitleUi();
     });
     // 시작
-    $('btn-start').addEventListener('click', function () { Sfx.ui(); startLocalGame(); });
+    $('btn-start').addEventListener('click', function () {
+      Sfx.unlock(); Sfx.ui();
+      if (settings.board === CUSTOM_ID) goPlacement();
+      else startLocalGame();
+    });
     // 온라인: 방 만들기
-    $('btn-create').addEventListener('click', function () { Sfx.ui(); hostCreateRoom(); });
+    $('btn-create').addEventListener('click', function () {
+      Sfx.unlock(); Sfx.ui();
+      if (settings.board === CUSTOM_ID) goPlacement();
+      else hostCreateRoom();
+    });
+
+    // 직접 배치 화면 컨트롤
+    document.querySelectorAll('#place-color .place-color-btn').forEach(function (b) {
+      b.addEventListener('click', function () {
+        if (!placement) return;
+        Sfx.unlock(); Sfx.ui();
+        placement.color = b.dataset.color;
+        refreshPlacementUi();
+      });
+    });
+    $('opt-place-sym').addEventListener('click', function () {
+      if (!placement) return;
+      Sfx.unlock(); Sfx.ui();
+      placement.symmetry = !placement.symmetry;
+      settings.customSym = placement.symmetry;
+      saveStore();
+      refreshPlacementUi();
+    });
+    $('btn-place-default').addEventListener('click', placementDefault);
+    $('btn-place-undo').addEventListener('click', placementUndo);
+    $('btn-place-clear').addEventListener('click', placementClear);
+    $('btn-place-start').addEventListener('click', startFromPlacement);
+    $('btn-place-back').addEventListener('click', function () { Sfx.unlock(); Sfx.ui(); goTitle(); });
     // 온라인: 코드 입장
     const joinInput = $('join-code');
     joinInput.addEventListener('input', function () {
@@ -1050,6 +1467,7 @@
 
     // 결과 화면
     $('btn-rematch').addEventListener('click', onRematchClick);
+    $('btn-edit-place').addEventListener('click', function () { Sfx.ui(); goPlacement(); });
     $('btn-to-title').addEventListener('click', function () { Sfx.ui(); goTitle(); });
 
     // 상단 액션
@@ -1069,6 +1487,7 @@
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointermove', onPointerMove);
     canvas.addEventListener('pointerup', onPointerUp);
+    canvas.addEventListener('pointerleave', function () { if (placement) placement.ghost = null; });
     canvas.addEventListener('pointercancel', function () { cancelDrag(); });
     canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
     window.addEventListener('keydown', onKeyDown);
@@ -1178,6 +1597,22 @@
     updateHud(true);
   }
 
+  function debugPlacement() {
+    if (!placement) return { active: false, stored: cloneStones(customStones) };
+    const c = countPlaceStones(placement.stones);
+    return {
+      active: screen === 'placement',
+      stones: cloneStones(placement.stones),
+      counts: c,
+      color: placement.color,
+      symmetry: placement.symmetry,
+      undoDepth: placement.history.length,
+      canStart: c.black >= 1 && c.white >= 1 && c.black <= 12 && c.white <= 12,
+      stored: cloneStones(customStones),
+      view: { cx: renderer.cx, cy: renderer.cy, scale: renderer.scale, matPx: renderer.matPx, boardPx: renderer.boardPx },
+    };
+  }
+
   window.Alkkagi = {
     get game() { return game; },
     get screen() { return screen; },
@@ -1203,6 +1638,9 @@
       hostCreate: hostCreateRoom,
       goTitle: goTitle,
       toast: showToast,
+      placement: debugPlacement,
+      openPlacement: goPlacement,
+      aimGuide: function () { return JSON.parse(JSON.stringify(renderer.aimGuideDebug)); },
     },
   };
 
@@ -1213,7 +1651,7 @@
     refreshTitleUi();
     bindUi();
     resizeRenderer();
-    demo = new Game({ mode: 'attract', boardId: settings.board });
+    demo = makeDemo();
     setScreen('title');
     refreshTitleUi();
 
