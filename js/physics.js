@@ -217,7 +217,8 @@
    */
   function simulate(stonesIn, posts, shooterIdx, angle, power, opts) {
     const maxTime = (opts && opts.maxTime) || 6;
-    const dt = 1 / 50, sub = 4;
+    // 기본은 빠른 근사(1/50 × 4서브스텝). opts.dt / opts.sub 로 게임과 동일한 정밀도(1/120 × 8 = 1/960)를 지정할 수 있다.
+    const dt = (opts && opts.dt) || 1 / 50, sub = (opts && opts.sub) || 4;
     const sim = new Array(stonesIn.length);
     for (let i = 0; i < stonesIn.length; i++) {
       const s = stonesIn[i];
@@ -229,12 +230,16 @@
     const v = CONST.V_MIN + p * (CONST.V_MAX - CONST.V_MIN);
     sh.vx = Math.cos(angle) * v;
     sh.vy = Math.sin(angle) * v;
-    let hit = false, t = 0;
+    let hit = false, hits = 0, t = 0;
     const ev = [];
     while (t < maxTime) {
       step(sim, posts, dt, sub, ev);
       t += dt;
-      if (ev.length) { hit = true; ev.length = 0; }
+      if (ev.length) {
+        hit = true;
+        for (let e = 0; e < ev.length; e++) if (ev[e].type === 'hit') hits++;
+        ev.length = 0;
+      }
       let moving = false;
       for (let i = 0; i < sim.length; i++) {
         const s = sim[i];
@@ -247,7 +252,7 @@
       const s = sim[i];
       off[i] = (!s.onBoard || s.falling || s.out);
     }
-    return { stones: sim, off: off, hit: hit, time: t };
+    return { stones: sim, off: off, hit: hit, hits: hits, time: t };
   }
 
   return {
