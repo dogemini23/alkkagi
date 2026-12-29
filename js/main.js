@@ -113,7 +113,11 @@
   let onlineConfig = null;   // {boardId, timerSec}
   let netWarn = false;
 
-  let drag = null;           // {stoneId, pointer:{x,y}}
+  let drag = null;           // {stoneId, pointerId, client:{x,y}, down:{x,y}, moved, lastSeen}
+  const canvasPointers = new Map(); // 캔버스에서 시작해 아직 눌려 있는 포인터: pointerId -> {x, y, type, seen, armed}
+  const TOUCH_PICK_PX = 32;      // 터치 최소 잡기 반경(화면 px) — 작은 판에서도 손끝으로 돌을 잡을 수 있게
+  const DRAG_SLOP_PX = 5;        // 이보다 적게 움직였다 놓으면 '탭'으로 보고 조준 취소(오발사 방지)
+  const POINTER_STALE_MS = 1500; // 이 시간 넘게 소식 없는 포인터는 유실된 것으로 본다
   let hitstopUntil = 0;
   let toastTimer = 0;
   let lastTime = performance.now();
@@ -134,6 +138,7 @@
 
   function setScreen(name) {
     const wasPlacement = screen === 'placement';
+    canvasPointers.clear();
     screen = name;
     document.body.dataset.screen = name;
     $('screen-title').classList.toggle('hidden', name !== 'title');
@@ -1136,17 +1141,28 @@
   }
 
   /* ════════════════ 입력: 새총 드래그 ════════════════ */
+  //  drag는 화면(클라이언트) 좌표만 들고 있다가 그릴 때·놓을 때 그 순간의 renderer로 월드 변환한다.
+  //  → 판이 180° 회전 중이거나 캔버스 CSS 크기가 달라도 손가락 위치와 판이 어긋나지 않는다.
+  function dragWorld() {
+    return renderer.screenToWorld(drag.client.x, drag.client.y);
+  }
+
   function aimFromDrag() {
     if (!drag || !game) return null;
-    const s = game.stones.find(function (x) { return x.id === drag.stoneId && x.onBoard; });
+    if (game.phase !== 'aim' || !game.canAim()) return null;
+    const s = game.stones.find(function (x) { return x.id === drag.stoneId && x.onBoard && x.side === game.turn; });
     if (!s) return null;
-    const px = drag.pointer.x, py = drag.pointer.y;
-    const dx = s.x - px, dy = s.y - py;
+    const pointer = dragWorld();
+    const dx = s.x - pointer.x, dy = s.y - pointer.y;
     const dist = Math.hypot(dx, dy);
-    const power = Math.min(1, dist / C.MAX_DRAG);
-    const cancel = dist < C.CANCEL_DRAG;
+    // 당긴 거리 = 지금 돌과의 거리 − 잡은 순간 돌과의 거리.
+    //  (돌 가장자리를 약간 벗어나 잡아도 그 오차가 파워로 둔갑하지 않는다)
+    const pull = dist - drag.startDist;
+    const power = Math.max(0, Math.min(1, pull / C.MAX_DRAG));
+    // 누른 자리에서 거의 움직이지 않았거나(탭) 돌 쪽으로 붙였으면 발사가 아니라 취소.
+    const cancel = !drag.moved || pull < C.CANCEL_DRAG;
     const angle = dist > 1e-3 ? Math.atan2(dy, dx) : 0;
-    return { active: true, stoneId: drag.stoneId, angle: angle, power: cancel ? 0 : power, cancel: cancel, dragging: true, pointer: drag.pointer };
+    return { active: true, stoneId: drag.stoneId, angle: angle, power: cancel ? 0 : power, cancel: cancel, dragging: true, pointer: pointer };
   }
 
   function releaseDragCapture(d) {
@@ -1167,6 +1183,68 @@
   /** 현재 드래그를 시작한 포인터의 이벤트인가 (멀티터치 시 다른 손가락 무시) */
   function isDragPointer(e) {
     return !!drag && (drag.pointerId == null || e.pointerId == null || e.pointerId === drag.pointerId);
+  }
+
+  /** 캔버스에서 시작한 포인터를 기억한다(턴이 오기 전에 누른 손가락도 놓치지 않고 잡기 위해). */
+  function trackPointer(e) {
+    if (e.pointerId == null || e.clientX == null) return null;
+    const cp = { x: e.clientX, y: e.clientY, type: e.pointerType || 'touch', seen: performance.now(), armed: false };
+    canvasPointers.set(e.pointerId, cp);
+    return cp;
+  }
+  function untrackPointer(e) {
+    if (e.pointerId != null) canvasPointers.delete(e.pointerId);
+  }
+  function clearPointers() {
+    canvasPointers.clear();
+  }
+  function pointerIsAlive(id) {
+    const cp = id != null ? canvasPointers.get(id) : null;
+    return !!cp && (performance.now() - cp.seen) < POINTER_STALE_MS;
+  }
+
+  /** 화면 좌표 아래에서 현재 차례의 돌을 찾는다. 터치는 화면 px 기준 최소 반경(TOUCH_PICK_PX)을 보장한다. */
+  function pickStoneAt(clientX, clientY, pointerType) {
+    if (!game) return null;
+    const w = renderer.screenToWorld(clientX, clientY);
+    const pad = pointerType === 'touch'
+      ? Math.max(52, TOUCH_PICK_PX / Math.max(1e-4, renderer.scale) - C.STONE_R)
+      : 26;
+    let best = null, bestD = Infinity;
+    for (let i = 0; i < game.stones.length; i++) {
+      const s = game.stones[i];
+      if (!s.onBoard || s.side !== game.turn) continue;
+      const d = Math.hypot(s.x - w.x, s.y - w.y);
+      if (d <= s.r + pad && d < bestD) { best = s; bestD = d; }
+    }
+    return best;
+  }
+
+  function beginDrag(stone, pointerId, clientX, clientY) {
+    const w = renderer.screenToWorld(clientX, clientY);
+    drag = {
+      stoneId: stone.id,
+      pointerId: pointerId != null ? pointerId : null,
+      client: { x: clientX, y: clientY },
+      down: { x: clientX, y: clientY },
+      startDist: Math.hypot(stone.x - w.x, stone.y - w.y),
+      moved: false,
+      lastSeen: performance.now(),
+    };
+    // 바둑판·캔버스 밖(창 밖 포함)으로 나가도 놓치지 않도록 포인터 캡처.
+    //  캡처가 실패해도 아래 window 리스너가 폴백으로 계속 추적한다.
+    try {
+      if (canvas.setPointerCapture && pointerId != null) canvas.setPointerCapture(pointerId);
+    } catch (err) { /* noop */ }
+    Sfx.pick();
+    updateHud(true);
+  }
+
+  function noteDragPointer(clientX, clientY) {
+    if (!drag || clientX == null) return;
+    drag.client.x = clientX; drag.client.y = clientY;
+    drag.lastSeen = performance.now();
+    if (!drag.moved && Math.hypot(clientX - drag.down.x, clientY - drag.down.y) >= DRAG_SLOP_PX) drag.moved = true;
   }
 
   function fireShot(stoneId, angle, power) {
@@ -1192,45 +1270,46 @@
     if (screen !== 'game' || !game) return;
     Sfx.unlock();
     if (e.button != null && e.button !== 0) return;
-    if (game.phase !== 'aim' || !game.canAim()) return;
-    if (!renderer.isRotSettled()) return;
-    if (drag) return; // 이미 다른 손가락으로 조준 중
-    const w = renderer.screenToWorld(e.clientX, e.clientY);
-    // 터치에서는 판이 작아진 만큼 돌을 잡는 반경을 넓혀 손가락 탭 대상을 유지한다
-    const pad = e.pointerType === 'touch' ? 52 : 26;
-    let best = null, bestD = Infinity;
-    for (let i = 0; i < game.stones.length; i++) {
-      const s = game.stones[i];
-      if (!s.onBoard || s.side !== game.turn) continue;
-      const d = Math.hypot(s.x - w.x, s.y - w.y);
-      if (d <= s.r + pad && d < bestD) { best = s; bestD = d; }
+    const cp = trackPointer(e);
+    // 아직 조준할 수 없거나(상대 턴·물리 시뮬레이션) 판이 180° 회전 중이면: 손가락은 기억해 두었다가
+    //  조준할 수 있게 되는 순간(회전이 끝나면) 그 자리에 있는 내 돌을 자동으로 잡는다(frame 참고).
+    if (game.phase !== 'aim' || !game.canAim() || !renderer.isRotSettled()) {
+      if (cp) cp.armed = true;
+      return;
     }
+    if (drag) {
+      const dp = drag.pointerId;
+      const samePointer = dp == null || e.pointerId == null || dp === e.pointerId;
+      // 새 포인터가 이 터치 세션의 '주 포인터'(첫 손가락)라면 다른 손가락이 아직 눌려 있을 수 없다.
+      //  → 이전 드래그의 포인터는 이미 사라졌다(pointerup 유실)는 뜻이므로 고착을 풀고 새로 잡는다.
+      const staleByPrimary = e.isPrimary === true;
+      if (!samePointer && !staleByPrimary && pointerIsAlive(dp)) return; // 다른 손가락이 조준 중이면 두 번째 손가락은 무시
+      // 같은 포인터의 새 down(이전 up 유실)이거나 소식이 끊긴 고착 드래그 → 새 입력으로 복구한다.
+      cancelDrag();
+    }
+    const best = pickStoneAt(e.clientX, e.clientY, e.pointerType);
     if (!best) return;
     e.preventDefault();
-    drag = { stoneId: best.id, pointer: w, pointerId: e.pointerId != null ? e.pointerId : null };
-    // 바둑판·캔버스 밖(창 밖 포함)으로 나가도 놓치지 않도록 포인터 캡처.
-    //  캡처가 실패해도 아래 window 리스너가 폴백으로 계속 추적한다.
-    try {
-      if (canvas.setPointerCapture && e.pointerId != null) canvas.setPointerCapture(e.pointerId);
-    } catch (err) { /* noop */ }
-    Sfx.pick();
-    updateHud(true);
+    beginDrag(best, e.pointerId, e.clientX, e.clientY);
   }
 
   function onPointerMove(e) {
+    const cp = e.pointerId != null ? canvasPointers.get(e.pointerId) : null;
+    if (cp && e.clientX != null) { cp.x = e.clientX; cp.y = e.clientY; cp.seen = performance.now(); }
     if (screen === 'placement') {
       if (placement) placement.ghost = cellFromPoint(e.clientX, e.clientY);
       return;
     }
     if (!isDragPointer(e)) return;
     if (e.cancelable) e.preventDefault();
-    drag.pointer = renderer.screenToWorld(e.clientX, e.clientY);
+    noteDragPointer(e.clientX, e.clientY);
   }
 
   function onPointerUp(e) {
+    untrackPointer(e);
     if (!isDragPointer(e)) return;
     if (e.cancelable) e.preventDefault();
-    if (e.clientX != null) drag.pointer = renderer.screenToWorld(e.clientX, e.clientY);
+    noteDragPointer(e.clientX, e.clientY);
     const aim = aimFromDrag();
     const d = drag;
     drag = null;
@@ -1241,6 +1320,7 @@
   }
 
   function onPointerCancel(e) {
+    untrackPointer(e);
     if (!isDragPointer(e)) return;
     cancelDrag();
   }
@@ -1279,10 +1359,18 @@
   }
 
   function resizeRenderer() {
-    const W = window.innerWidth, H = window.innerHeight;
+    const W = Math.max(1, window.innerWidth), H = Math.max(1, window.innerHeight);
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     renderer.resize(W, H, dpr, screen === 'placement' ? placementInsets() : undefined);
     redrawMinis();
+  }
+
+  /** 주소창·툴바로 보이는 높이가 바뀌면(안드로이드 크롬 등) 캔버스 크기를 맞춘다. */
+  function syncViewportSize() {
+    if (renderer.W === window.innerWidth && renderer.H === window.innerHeight) return;
+    clearPointers();
+    cancelDrag();
+    resizeRenderer();
   }
 
   /* ════════════════ 메인 루프 ════════════════ */
@@ -1296,6 +1384,25 @@
     const active = screen === 'placement' ? (placement ? placement.board : null) : (inGame ? game : demo);
 
     if (active && active.update) active.update(dt);
+
+    // 드래그 상태 점검
+    //  · 턴·단계가 바뀌었으면(시간 초과·상대 샷 등) 조준을 즉시 푼다.
+    //  · 턴이 오기 전부터 눌러 둔 손가락이 내 돌 위에 있으면 턴이 시작되는 순간(회전이 끝나는 대로) 자동으로 잡는다.
+    if (screen === 'game' && game) {
+      if (drag && !aimFromDrag()) cancelDrag();
+      if (drag && drag.pointerId != null && !canvasPointers.has(drag.pointerId)) cancelDrag();
+      if (!drag && game.phase === 'aim' && game.canAim() && renderer.isRotSettled()) {
+        // 턴이 시작되는 순간의 손가락 위치로 딱 한 번만 시도한다(끌고 다니며 우연히 돌을 집지 않도록).
+        canvasPointers.forEach(function (cp, id) {
+          if (!cp.armed) return;
+          cp.armed = false;
+          if (drag) return;
+          if ((performance.now() - cp.seen) >= POINTER_STALE_MS) return;
+          const st = pickStoneAt(cp.x, cp.y, cp.type);
+          if (st) beginDrag(st, id, cp.x, cp.y);
+        });
+      }
+    }
 
     // 마주보기: 백 차례에 판 180° 회전 (대국 중에만 계산, 결과 화면에선 유지)
     let rotTarget = renderer.rotTarget;
@@ -1513,32 +1620,36 @@
     // 캔버스 포인터 — pointerdown은 캔버스에서, move/up/cancel은 window에서 받는다.
     //  setPointerCapture가 되면 캔버스 밖·창 밖으로 나가도 window까지 이벤트가 올라오고,
     //  캡처가 안 되는 환경에서도 window 리스너가 폴백으로 드래그를 끝까지 추적한다.
+    //  lostpointercapture로는 드래그를 취소하지 않는다 — 캡처만 풀려도 window가 계속 추적하므로
+    //  오히려 진행 중인 드래그를 끊을 수 있다.
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointerleave', function () { if (placement) placement.ghost = null; });
-    canvas.addEventListener('lostpointercapture', function (e) {
-      if (drag && (drag.pointerId == null || e.pointerId === drag.pointerId)) cancelDrag();
-    });
     canvas.addEventListener('contextmenu', function (e) { e.preventDefault(); });
     window.addEventListener('pointermove', onPointerMove, { passive: false });
     window.addEventListener('pointerup', onPointerUp, { passive: false });
     window.addEventListener('pointercancel', onPointerCancel);
     window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('blur', function () { cancelDrag(); });
+    window.addEventListener('blur', function () { clearPointers(); cancelDrag(); });
     window.addEventListener('resize', function () {
+      clearPointers();
       cancelDrag();
       resizeRenderer();
     });
     window.addEventListener('orientationchange', function () {
-      setTimeout(function () { cancelDrag(); resizeRenderer(); }, 120);
+      clearPointers(); cancelDrag();
+      setTimeout(function () { clearPointers(); cancelDrag(); resizeRenderer(); }, 120);
     });
-    document.addEventListener('visibilitychange', function () { lastTime = performance.now(); cancelDrag(); });
+    document.addEventListener('visibilitychange', function () { lastTime = performance.now(); clearPointers(); cancelDrag(); });
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', syncViewportSize);
   }
 
   /* ════════════════ 디버그 / 테스트 API ════════════════ */
   function debugSnapshot() {
-    if (!game) return { screen: screen, game: null };
+    if (!game) return { screen: screen, game: null, drag: drag ? { stoneId: drag.stoneId, pointerId: drag.pointerId, moved: !!drag.moved } : null };
     return {
       screen: screen, mode: game.mode, netRole: netRole,
+      drag: drag ? { stoneId: drag.stoneId, pointerId: drag.pointerId, moved: !!drag.moved, client: { x: drag.client.x, y: drag.client.y } } : null,
+      pointers: Array.from(canvasPointers.keys()),
       boardId: game.opts.boardId, difficulty: game.opts.difficulty,
       timerSec: game.opts.timerSec, faceToFace: !!game.opts.faceToFace,
       turn: game.turn, phase: game.phase, move: game.moveCount,

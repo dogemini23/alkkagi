@@ -56,6 +56,11 @@
     this.W = W; this.H = H; this.dpr = dpr;
     this.canvas.width = Math.round(W * dpr);
     this.canvas.height = Math.round(H * dpr);
+    // CSS 크기는 실제 보이는 영역(window.innerWidth/innerHeight)의 px로 직접 맞춘다.
+    //  (100vw/100vh 는 모바일 주소창·툴바 상태에 따라 실제 보이는 영역과 달라질 수 있어
+    //   손가락 좌표와 그려지는 판이 어긋난다)
+    this.canvas.style.width = W + 'px';
+    this.canvas.style.height = H + 'px';
     const mobile = W < 860;
     this.mobile = mobile;
     const topInset = insets && insets.top != null ? insets.top : (mobile ? 108 : 110);
@@ -78,13 +83,33 @@
     this.table = T.makeTable(W, H, dpr);
   };
 
-  Renderer.prototype.worldToScreen = function (wx, wy) {
-    const c = Math.cos(this.rot), s = Math.sin(this.rot);
-    return { x: this.cx + (wx * c - wy * s) * this.scale, y: this.cy + (wx * s + wy * c) * this.scale };
+  /** 캔버스가 화면에 놓인 위치·크기(핀치줌·주소창 높이 변화까지 반영) */
+  Renderer.prototype.canvasRect = function () {
+    const r = this.canvas.getBoundingClientRect ? this.canvas.getBoundingClientRect() : null;
+    if (r && r.width > 0 && r.height > 0) return r;
+    return { left: 0, top: 0, width: this.W || 1, height: this.H || 1 };
   };
 
+  Renderer.prototype.clientToCanvas = function (clientX, clientY) {
+    const r = this.canvasRect();
+    return { x: (clientX - r.left) * (this.W / r.width), y: (clientY - r.top) * (this.H / r.height) };
+  };
+
+  Renderer.prototype.canvasToClient = function (x, y) {
+    const r = this.canvasRect();
+    return { x: r.left + x * (r.width / this.W), y: r.top + y * (r.height / this.H) };
+  };
+
+  /** 월드 → 화면(클라이언트) 좌표. 현재 회전각(this.rot)을 반영한다. */
+  Renderer.prototype.worldToScreen = function (wx, wy) {
+    const c = Math.cos(this.rot), s = Math.sin(this.rot);
+    return this.canvasToClient(this.cx + (wx * c - wy * s) * this.scale, this.cy + (wx * s + wy * c) * this.scale);
+  };
+
+  /** 화면(클라이언트) 좌표 → 월드 좌표. 캔버스의 실제 화면 배치를 곱해 변환한다. */
   Renderer.prototype.screenToWorld = function (sx, sy) {
-    const dx = (sx - this.cx) / this.scale, dy = (sy - this.cy) / this.scale;
+    const p = this.clientToCanvas(sx, sy);
+    const dx = (p.x - this.cx) / this.scale, dy = (p.y - this.cy) / this.scale;
     const c = Math.cos(-this.rot), s = Math.sin(-this.rot);
     return { x: dx * c - dy * s, y: dx * s + dy * c };
   };
